@@ -1,17 +1,14 @@
 package ar.edu.et35.racing.red.servidor;
 
-import ar.edu.et35.racing.juego.Carrera;
 import ar.edu.et35.racing.juego.Catalogo;
-import ar.edu.et35.racing.juego.Circuito;
 import ar.edu.et35.racing.juego.EntradaAuto;
-import ar.edu.et35.racing.juego.EstadoCarrera;
 import ar.edu.et35.racing.juego.ModoGrilla;
 import ar.edu.et35.racing.juego.NivelBot;
-import ar.edu.et35.racing.juego.Participante;
-import ar.edu.et35.racing.juego.PilotoBot;
-import ar.edu.et35.racing.juego.RecorridoBot;
-import ar.edu.et35.racing.juego.ResultadoJugador;
-import ar.edu.et35.racing.juego.Torneo;
+import ar.edu.et35.racing.juego.OrganizadorPartida;
+import ar.edu.et35.racing.juego.OrganizadorPartida.Competidor;
+import ar.edu.et35.racing.juego.OrganizadorPartida.Fase;
+import ar.edu.et35.racing.juego.OrganizadorPartida.Suceso;
+import ar.edu.et35.racing.juego.ProveedorCircuitos;
 import ar.edu.et35.racing.red.ConexionTcp;
 import ar.edu.et35.racing.red.EstadoLobby;
 import ar.edu.et35.racing.red.EstadoLobby.JugadorLobby;
@@ -31,15 +28,9 @@ import java.net.SocketAddress;
 import java.net.SocketTimeoutException;
 import java.security.SecureRandom;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.EnumMap;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -55,8 +46,6 @@ public class ServidorPartida {
     private static final long MAX_ATRASO_NANOS = TimeUnit.MILLISECONDS.toNanos(250);
     private static final long TIMEOUT_ENTRADA_NANOS = TimeUnit.MILLISECONDS.toNanos(Config.TIMEOUT_ENTRADA_UDP_MS);
 
-    private enum Fase { LOBBY, CUENTA_REGRESIVA, CARRERA, GRILLA, RESULTADOS }
-
     private static final class Cliente {
         final ConexionTcp conexion;
         volatile Jugador jugador;
@@ -71,22 +60,16 @@ public class ServidorPartida {
         }
     }
 
-    private static final class Jugador {
-        final int id;
+    /** Un competidor de la partida más lo que el servidor sabe de su conexión (TCP, UDP). */
+    private static final class Jugador extends Competidor {
         final Cliente cliente;
         final EntradaRemota udp;
-        String nombre;
-        int piloto;
-        boolean listo;
         boolean avisoUdpDado;
-        NivelBot nivelBot;
 
         Jugador(int id, String nombre, Cliente cliente, EntradaRemota udp, int piloto) {
-            this.id = id;
-            this.nombre = nombre;
+            super(id, nombre, piloto);
             this.cliente = cliente;
             this.udp = udp;
-            this.piloto = piloto;
         }
 
         static Jugador bot(int id, int piloto, NivelBot nivel) {
@@ -94,17 +77,6 @@ public class ServidorPartida {
             bot.nivelBot = nivel;
             bot.listo = true;
             return bot;
-        }
-
-        boolean esBot() {
-            return nivelBot != null;
-        }
-
-        void cambiarPiloto(int nuevo) {
-            piloto = nuevo;
-            if (esBot()) {
-                nombre = Catalogo.piloto(nuevo).apellido();
-            }
         }
     }
 
@@ -122,11 +94,6 @@ public class ServidorPartida {
         }
     }
 
-    @FunctionalInterface
-    public interface ProveedorCircuitos {
-        Circuito cargar(String archivo) throws Exception;
-    }
-
     private interface Evento {
     }
 
@@ -138,32 +105,16 @@ public class ServidorPartida {
 
     private final ServerSocket socketTcp;
     private final DatagramSocket socketUdp;
-    private final ProveedorCircuitos proveedor;
-    private String archivoCargado;
-    private Circuito circuitoCargado;
+    private final OrganizadorPartida organizador;
     private final BlockingQueue<Evento> eventos = new LinkedBlockingQueue<>();
     private final List<Cliente> conexiones = new CopyOnWriteArrayList<>();
     private final AtomicReferenceArray<EntradaRemota> remotas = new AtomicReferenceArray<>(Config.MAX_JUGADORES);
     private final AtomicBoolean activo = new AtomicBoolean(true);
     private final SecureRandom azar = new SecureRandom();
 
+    /** Mismos objetos que los del organizador, vistos con sus datos de conexión. Se mantienen juntos con agregarJugador/quitarJugador. */
     private final Map<Integer, Jugador> jugadores = new LinkedHashMap<>();
-    private final Map<Integer, EntradaAuto> entradas = new HashMap<>();
-    private final Map<Integer, PilotoBot> pilotosBot = new HashMap<>();
-    private Fase fase = Fase.LOBBY;
     private int idHost = -1;
-    private int circuitoElegido;
-    private int vueltasElegidas = Config.VUELTAS;
-    private ModoGrilla modoGrilla = ModoGrilla.MANUAL;
-    private final List<Integer> ordenGrilla = new ArrayList<>();
-    private boolean modoTorneo;
-    private final List<Integer> calendario = new ArrayList<>();
-    private Torneo torneo;
-    private int circuitoEnCurso;
-    private boolean enClasificacion;
-    private List<Integer> ordenClasificacion = List.of();
-    private int ticksDeGrilla;
-    private Carrera carrera;
     private int tickInicioCarrera;
     private int tick;
 
@@ -173,9 +124,21 @@ public class ServidorPartida {
         this.capacidad = capacidad;
         this.socketTcp = socketTcp;
         this.socketUdp = socketUdp;
-        this.proveedor = proveedor;
-        int inicial = Catalogo.indiceDeCircuito(Config.CIRCUITO);
-        this.circuitoElegido = inicial >= 0 ? inicial : 0;
+        this.organizador = new OrganizadorPartida(proveedor, capacidad);
+    }
+
+    private Fase fase() {
+        return organizador.fase();
+    }
+
+    private void agregarJugador(Jugador jugador) {
+        jugadores.put(jugador.id, jugador);
+        organizador.agregar(jugador);
+    }
+
+    private void quitarJugador(int id) {
+        jugadores.remove(id);
+        organizador.quitar(id);
     }
 
     public static ServidorPartida crear(int puertoTcp, int puertoUdp, int capacidad, ProveedorCircuitos proveedor) throws IOException {
@@ -352,57 +315,36 @@ public class ServidorPartida {
 
     private void simularTick() {
         tick++;
-        if (fase == Fase.GRILLA) {
-            if (--ticksDeGrilla <= 0) {
-                empezar(false);
-            }
-            return;
+        if (fase() == Fase.CUENTA_REGRESIVA || fase() == Fase.CARRERA) {
+            cargarEntradasDePersonas();
         }
-        if (carrera == null || (fase != Fase.CUENTA_REGRESIVA && fase != Fase.CARRERA)) {
-            return;
-        }
-        EstadoCarrera antes = carrera.estado();
-        carrera.actualizar(armarEntradas(), PASO);
-        avisarSiNoLlegaUdp();
-        EstadoCarrera despues = carrera.estado();
-
-        if (tick % TICKS_POR_ESTADO == 0 || despues != antes) {
-            enviarEstado();
-        }
-        if (antes == EstadoCarrera.CUENTA_REGRESIVA && despues == EstadoCarrera.EN_CURSO) {
-            fase = Fase.CARRERA;
-            difundir(Protocolo.armar(Protocolo.LARGADA));
-        } else if (despues == EstadoCarrera.TERMINADA && enClasificacion) {
-            terminarClasificacion();
-        } else if (despues == EstadoCarrera.TERMINADA) {
-            fase = Fase.RESULTADOS;
-            if (torneo != null) {
-                torneo.sumarCarrera(carrera.resultados(), abandonaron());
-                difundir(EstadoTorneo.armar(torneo));
-            }
-            difundir(Protocolo.armarResultados(carrera.resultados()));
-        }
-    }
-
-    private Set<Integer> abandonaron() {
-        Set<Integer> ids = new HashSet<>();
-        for (ResultadoJugador resultado : carrera.resultados()) {
-            if (!jugadores.containsKey(resultado.id()) && Float.isNaN(resultado.tiempoTotal())) {
-                ids.add(resultado.id());
+        Suceso suceso = organizador.avanzar();
+        if (organizador.simuloCarrera()) {
+            avisarSiNoLlegaUdp();
+            if (tick % TICKS_POR_ESTADO == 0 || organizador.cambioDeEstado()) {
+                enviarEstado();
             }
         }
-        return ids;
-    }
-
-    private void terminarClasificacion() {
-        List<Integer> orden = new ArrayList<>();
-        for (ResultadoJugador resultado : carrera.resultados()) {
-            orden.add(resultado.id());
+        switch (suceso) {
+            case LARGADA:
+                difundir(Protocolo.armar(Protocolo.LARGADA));
+                break;
+            case FIN_CLASIFICACION:
+                difundir(Protocolo.armarGrilla(organizador.carrera().resultados()));
+                break;
+            case FIN_CARRERA:
+                if (organizador.torneo() != null) {
+                    difundir(EstadoTorneo.armar(organizador.torneo()));
+                }
+                difundir(Protocolo.armarResultados(organizador.carrera().resultados()));
+                break;
+            case CUENTA:
+                tickInicioCarrera = tick;
+                difundirCuenta();
+                break;
+            default:
+                break;
         }
-        ordenClasificacion = orden;
-        fase = Fase.GRILLA;
-        ticksDeGrilla = Config.SEGUNDOS_GRILLA * Config.TICKS_POR_SEGUNDO;
-        difundir(Protocolo.armarGrilla(carrera.resultados()));
     }
 
     private void avisarSiNoLlegaUdp() {
@@ -418,26 +360,21 @@ public class ServidorPartida {
         }
     }
 
-    private Map<Integer, EntradaAuto> armarEntradas() {
+    /** Las personas mandan sus botones por UDP; los bots los decide el organizador. Sin paquetes recientes, el auto queda sin tocar nada. */
+    private void cargarEntradasDePersonas() {
         long ahora = System.nanoTime();
         for (Jugador jugador : jugadores.values()) {
-            EntradaAuto entrada = entradas.computeIfAbsent(jugador.id, id -> new EntradaAuto());
             if (jugador.esBot()) {
-                Participante participante = carrera.participante(jugador.id);
-                if (carrera.estado() == EstadoCarrera.EN_CURSO && !participante.terminado()) {
-                    pilotosBot.get(jugador.id).decidir(participante, enClasificacion ? List.of(participante) : carrera.participantes(), entrada, PASO);
-                }
                 continue;
             }
             long llegada = jugador.udp.ultimaLlegadaNanos;
             boolean reciente = llegada != 0 && ahora - llegada <= TIMEOUT_ENTRADA_NANOS;
-            PaquetesUdp.aEntrada(reciente ? jugador.udp.botones : 0, entrada);
+            PaquetesUdp.aEntrada(reciente ? jugador.udp.botones : 0, organizador.entradaDe(jugador.id));
         }
-        return entradas;
     }
 
     private void enviarEstado() {
-        byte[] datos = PaquetesUdp.armarEstado(tick, carrera.foto(1f));
+        byte[] datos = PaquetesUdp.armarEstado(tick, organizador.carrera().foto(1f));
         for (Jugador jugador : jugadores.values()) {
             if (jugador.esBot()) {
                 continue;
@@ -541,9 +478,9 @@ public class ServidorPartida {
         if (version != Config.VERSION_PROTOCOLO) {
             rechazar(cliente, Protocolo.VERSION_DISTINTA,
                 "Tu juego es de otra versión (" + version + ", la de la partida es " + Config.VERSION_PROTOCOLO + ")");
-        } else if (fase != Fase.LOBBY) {
+        } else if (fase() != Fase.LOBBY) {
             rechazar(cliente, Protocolo.CARRERA_EN_CURSO, "La carrera ya empezó");
-        } else if (cantidadDePersonas() >= Math.min(capacidad, Config.MAX_PERSONAS)) {
+        } else if (organizador.cantidadDePersonas() >= Math.min(organizador.capacidad(), Config.MAX_PERSONAS)) {
             rechazar(cliente, Protocolo.PARTIDA_LLENA, "La partida está llena");
         } else if (!Protocolo.nombreValido(nombre)) {
             rechazar(cliente, Protocolo.NOMBRE_INVALIDO,
@@ -557,13 +494,13 @@ public class ServidorPartida {
 
     private void aceptar(Cliente cliente, String nombre) {
         boolean esHost = jugadores.isEmpty();
-        if (jugadores.size() >= capacidad) {
+        if (!organizador.hayLugar()) {
             sacarUltimoBot();
         }
-        int id = primerIdLibre();
+        int id = organizador.primerIdLibre();
         EntradaRemota udp = new EntradaRemota(azar.nextInt());
-        Jugador jugador = new Jugador(id, nombre, cliente, udp, primerPilotoLibre());
-        jugadores.put(id, jugador);
+        Jugador jugador = new Jugador(id, nombre, cliente, udp, organizador.primerPilotoLibre());
+        agregarJugador(jugador);
         remotas.set(id, udp);
         cliente.jugador = jugador;
         if (esHost) {
@@ -575,7 +512,7 @@ public class ServidorPartida {
     }
 
     private void elegirPiloto(Jugador jugador, Mensaje mensaje) {
-        if (fase != Fase.LOBBY) {
+        if (fase() != Fase.LOBBY) {
             error(jugador.cliente, Protocolo.NO_PERMITIDO, "Ya no se puede cambiar de piloto");
             return;
         }
@@ -601,7 +538,7 @@ public class ServidorPartida {
     }
 
     private void elegirCircuito(Jugador jugador, Mensaje mensaje) {
-        if (jugador.id != idHost || fase != Fase.LOBBY) {
+        if (jugador.id != idHost || fase() != Fase.LOBBY) {
             error(jugador.cliente, Protocolo.NO_PERMITIDO, "Solo el anfitrión puede elegir el circuito, y solo desde el lobby");
             return;
         }
@@ -610,12 +547,12 @@ public class ServidorPartida {
             RegistroRed.log(ORIGEN, "Circuito inválido de " + jugador.nombre + ": " + mensaje.campo(0));
             return;
         }
-        circuitoElegido = circuito;
+        organizador.elegirCircuito(circuito);
         difundirLobby();
     }
 
     private void elegirVueltas(Jugador jugador, Mensaje mensaje) {
-        if (jugador.id != idHost || fase != Fase.LOBBY) {
+        if (jugador.id != idHost || fase() != Fase.LOBBY) {
             error(jugador.cliente, Protocolo.NO_PERMITIDO, "Solo el anfitrión puede elegir las vueltas, y solo desde el lobby");
             return;
         }
@@ -624,7 +561,7 @@ public class ServidorPartida {
             RegistroRed.log(ORIGEN, "Vueltas inválidas de " + jugador.nombre + ": " + mensaje.campo(0));
             return;
         }
-        vueltasElegidas = vueltas;
+        organizador.elegirVueltas(vueltas);
         difundirLobby();
     }
 
@@ -637,7 +574,7 @@ public class ServidorPartida {
             RegistroRed.log(ORIGEN, "Modo de grilla inválido de " + jugador.nombre + ": " + mensaje.campo(0));
             return;
         }
-        modoGrilla = ModoGrilla.desde(numero);
+        organizador.elegirModoGrilla(ModoGrilla.desde(numero));
         difundirLobby();
     }
 
@@ -645,15 +582,10 @@ public class ServidorPartida {
         if (!esHostEnLobby(jugador, "mover la grilla") || !grillaAMano(jugador)) {
             return;
         }
-        sincronizarGrilla();
-        int desde = ordenGrilla.indexOf(mensaje.entero(0, -1));
-        int lugares = mensaje.entero(1, 0);
-        int hasta = desde + lugares;
-        if (desde < 0 || Math.abs(lugares) != 1 || hasta < 0 || hasta >= ordenGrilla.size()) {
+        if (!organizador.moverEnGrilla(mensaje.entero(0, -1), mensaje.entero(1, 0))) {
             RegistroRed.log(ORIGEN, "MOVER_GRILLA inválido de " + jugador.nombre + ": " + mensaje.campo(0) + ", " + mensaje.campo(1));
             return;
         }
-        Collections.swap(ordenGrilla, desde, hasta);
         difundirLobby();
     }
 
@@ -661,44 +593,23 @@ public class ServidorPartida {
         if (!esHostEnLobby(jugador, "sortear la grilla") || !grillaAMano(jugador)) {
             return;
         }
-        sincronizarGrilla();
-        Collections.shuffle(ordenGrilla, azar);
+        organizador.sortearGrilla();
         difundirLobby();
     }
 
     private boolean grillaAMano(Jugador jugador) {
-        if (modoGrilla != ModoGrilla.MANUAL) {
+        if (organizador.modoGrilla() != ModoGrilla.MANUAL) {
             error(jugador.cliente, Protocolo.NO_PERMITIDO, "La grilla solo se arma a mano cuando no hay clasificación ni sorteo");
             return false;
         }
         return true;
     }
 
-    private void sincronizarGrilla() {
-        ordenGrilla.removeIf(id -> !jugadores.containsKey(id));
-        for (Jugador j : jugadores.values()) {
-            if (ordenGrilla.contains(j.id)) {
-                continue;
-            }
-            int lugar = ordenGrilla.size();
-            if (!j.esBot()) {
-                lugar = 0;
-                for (int i = 0; i < ordenGrilla.size(); i++) {
-                    lugar = jugadores.get(ordenGrilla.get(i)).esBot() ? lugar : i + 1;
-                }
-            }
-            ordenGrilla.add(lugar, j.id);
-        }
-    }
-
     private void elegirModo(Jugador jugador, Mensaje mensaje) {
         if (!esHostEnLobby(jugador, "elegir el modo")) {
             return;
         }
-        modoTorneo = mensaje.campo(0).equals("1");
-        if (modoTorneo && calendario.isEmpty()) {
-            calendario.add(circuitoElegido);
-        }
+        organizador.elegirModoTorneo(mensaje.campo(0).equals("1"));
         difundirLobby();
     }
 
@@ -711,11 +622,10 @@ public class ServidorPartida {
             RegistroRed.log(ORIGEN, "Circuito inválido de " + jugador.nombre + ": " + mensaje.campo(0));
             return;
         }
-        if (calendario.size() >= Config.MAX_CARRERAS_TORNEO) {
+        if (!organizador.agregarCircuito(circuito)) {
             error(jugador.cliente, Protocolo.NO_PERMITIDO, "El calendario admite hasta " + Config.MAX_CARRERAS_TORNEO + " carreras");
             return;
         }
-        calendario.add(circuito);
         difundirLobby();
     }
 
@@ -723,12 +633,10 @@ public class ServidorPartida {
         if (!esHostEnLobby(jugador, "armar el calendario")) {
             return;
         }
-        int lugar = mensaje.entero(0, -1);
-        if (lugar < 0 || lugar >= calendario.size() || calendario.size() == 1) {
+        if (!organizador.quitarCircuito(mensaje.entero(0, -1))) {
             RegistroRed.log(ORIGEN, "QUITAR_CIRCUITO inválido de " + jugador.nombre + ": " + mensaje.campo(0));
             return;
         }
-        calendario.remove(lugar);
         difundirLobby();
     }
 
@@ -741,19 +649,19 @@ public class ServidorPartida {
             RegistroRed.log(ORIGEN, "Nivel de bot inválido: " + mensaje.campo(0));
             return;
         }
-        if (jugadores.size() >= capacidad) {
-            error(jugador.cliente, Protocolo.PARTIDA_LLENA, "La sala es de " + capacidad + " autos y ya están todos");
+        if (!organizador.hayLugar()) {
+            error(jugador.cliente, Protocolo.PARTIDA_LLENA, "La sala es de " + organizador.capacidad() + " autos y ya están todos");
             return;
         }
         int piloto = mensaje.entero(1, -1);
         if (piloto == -1) {
-            piloto = primerPilotoLibre();
+            piloto = organizador.primerPilotoLibre();
         } else if (!Catalogo.pilotoValido(piloto) || duenioDelPiloto(piloto) != null) {
             error(jugador.cliente, Protocolo.PILOTO_OCUPADO, "Ese piloto ya está en la sala");
             return;
         }
-        Jugador bot = Jugador.bot(primerIdLibre(), piloto, nivel);
-        jugadores.put(bot.id, bot);
+        Jugador bot = Jugador.bot(organizador.primerIdLibre(), piloto, nivel);
+        agregarJugador(bot);
         difundirLobby();
     }
 
@@ -766,7 +674,7 @@ public class ServidorPartida {
             RegistroRed.log(ORIGEN, "QUITAR_BOT de algo que no es un bot: " + mensaje.campo(0));
             return;
         }
-        jugadores.remove(bot.id);
+        quitarJugador(bot.id);
         difundirLobby();
     }
 
@@ -785,7 +693,7 @@ public class ServidorPartida {
     }
 
     private boolean esHostEnLobby(Jugador jugador, String accion) {
-        if (jugador.id != idHost || fase != Fase.LOBBY) {
+        if (jugador.id != idHost || fase() != Fase.LOBBY) {
             error(jugador.cliente, Protocolo.NO_PERMITIDO, "Solo el anfitrión puede " + accion + ", y solo desde el lobby");
             return false;
         }
@@ -793,36 +701,22 @@ public class ServidorPartida {
     }
 
     private void sacarUltimoBot() {
-        Jugador ultimo = null;
-        for (Jugador j : jugadores.values()) {
-            if (j.esBot()) {
-                ultimo = j;
-            }
-        }
+        Competidor ultimo = organizador.ultimoBot();
         if (ultimo != null) {
-            jugadores.remove(ultimo.id);
+            quitarJugador(ultimo.id);
         }
-    }
-
-    private int cantidadDePersonas() {
-        int personas = 0;
-        for (Jugador j : jugadores.values()) {
-            personas += j.esBot() ? 0 : 1;
-        }
-        return personas;
     }
 
     private List<Jugador> enOrdenDeGrilla() {
-        sincronizarGrilla();
         List<Jugador> orden = new ArrayList<>();
-        for (int id : ordenGrilla) {
-            orden.add(jugadores.get(id));
+        for (Competidor c : organizador.enOrdenDeGrilla()) {
+            orden.add(jugadores.get(c.id));
         }
         return orden;
     }
 
     private void marcarListo(Jugador jugador, Mensaje mensaje) {
-        if (fase != Fase.LOBBY) {
+        if (fase() != Fase.LOBBY) {
             error(jugador.cliente, Protocolo.NO_PERMITIDO, "La partida ya empezó");
             return;
         }
@@ -831,7 +725,7 @@ public class ServidorPartida {
     }
 
     private void iniciar(Jugador jugador) {
-        if (jugador.id != idHost || fase != Fase.LOBBY) {
+        if (jugador.id != idHost || fase() != Fase.LOBBY) {
             error(jugador.cliente, Protocolo.NO_PERMITIDO, "Solo el anfitrión puede iniciar, y solo desde el lobby");
             return;
         }
@@ -840,126 +734,71 @@ public class ServidorPartida {
                 "Hacen falta al menos " + Config.MIN_JUGADORES + " autos y que todos estén listos");
             return;
         }
-        int primero = modoTorneo ? calendario.get(0) : circuitoElegido;
-        if (!cargarCircuito(primero, jugador)) {
+        try {
+            organizador.iniciar();
+        } catch (Exception e) {
+            falloLaCarga(jugador, e);
             return;
         }
-        torneo = null;
-        if (modoTorneo) {
-            torneo = new Torneo(calendario);
-            for (Jugador j : enOrdenDeGrilla()) {
-                torneo.inscribir(j.id, j.nombre);
-            }
-            difundir(EstadoTorneo.armar(torneo));
+        if (organizador.torneo() != null) {
+            difundir(EstadoTorneo.armar(organizador.torneo()));
         }
-        empezarCarreraEn(primero);
+        empezoLaCarrera();
     }
 
     private void siguienteCarrera(Jugador jugador) {
-        if (jugador.id != idHost || fase != Fase.RESULTADOS || torneo == null || !torneo.hayMasCarreras()) {
+        if (jugador.id != idHost || fase() != Fase.RESULTADOS || !organizador.hayMasCarreras()) {
             error(jugador.cliente, Protocolo.NO_PERMITIDO, "Solo el anfitrión puede largar la carrera siguiente, y solo desde los resultados");
             return;
         }
-        int siguiente = torneo.circuitoSiguiente();
-        if (!cargarCircuito(siguiente, jugador)) {
+        try {
+            organizador.siguienteCarrera();
+        } catch (Exception e) {
+            falloLaCarga(jugador, e);
             return;
         }
-        torneo.pasarALaSiguiente();
-        difundir(EstadoTorneo.armar(torneo));
-        empezarCarreraEn(siguiente);
+        difundir(EstadoTorneo.armar(organizador.torneo()));
+        empezoLaCarrera();
     }
 
-    private void empezarCarreraEn(int circuito) {
-        circuitoEnCurso = circuito;
-        ordenClasificacion = List.of();
-        if (modoGrilla == ModoGrilla.AL_AZAR) {
-            sincronizarGrilla();
-            Collections.shuffle(ordenGrilla, azar);
-        }
-        empezar(modoGrilla == ModoGrilla.CLASIFICACION);
+    private void falloLaCarga(Jugador quienPide, Exception e) {
+        RegistroRed.log(ORIGEN, "No se pudo cargar el circuito: " + e);
+        error(quienPide.cliente, Protocolo.CIRCUITO_NO_CARGO, "No se pudo cargar el circuito");
     }
 
-    private void empezar(boolean clasificacion) {
-        Circuito circuito = circuitoCargado;
-        enClasificacion = clasificacion;
-        int vueltas = clasificacion ? Config.VUELTAS_CLASIFICACION : vueltasElegidas;
-        carrera = new Carrera(circuito, vueltas, clasificacion);
-        Map<NivelBot, RecorridoBot> recorridos = new EnumMap<>(NivelBot.class);
-        pilotosBot.clear();
-        List<Integer> grilla = new ArrayList<>();
-        for (Jugador j : ordenDeLargada()) {
-            carrera.agregarAuto(j.id, j.nombre);
-            grilla.add(j.id);
-            if (j.esBot()) {
-                RecorridoBot recorrido = recorridos.computeIfAbsent(j.nivelBot, nivel -> new RecorridoBot(circuito, nivel));
-                pilotosBot.put(j.id, new PilotoBot(recorrido, j.nivelBot, azar.nextLong()));
-            }
-        }
-        entradas.clear();
+    /** El organizador ya armó la carrera: se avisa a los clientes y se empieza a contar el tiempo sin paquetes UDP. */
+    private void empezoLaCarrera() {
         tickInicioCarrera = tick;
-        fase = Fase.CUENTA_REGRESIVA;
-        difundir(Protocolo.armarCuenta(Catalogo.circuito(circuitoEnCurso).archivo(), vueltas, Config.SEGUNDOS_CUENTA_REGRESIVA,
-            clasificacion, clasificacion ? List.of() : grilla));
+        difundirCuenta();
     }
 
-    private List<Jugador> ordenDeLargada() {
-        if (ordenClasificacion.isEmpty()) {
-            return enOrdenDeGrilla();
-        }
-        List<Jugador> orden = new ArrayList<>();
-        for (int id : ordenClasificacion) {
-            Jugador jugador = jugadores.get(id);
-            if (jugador != null) {
-                orden.add(jugador);
-            }
-        }
-        return orden;
-    }
-
-    private boolean cargarCircuito(int indice, Jugador quienPide) {
-        String archivo = Catalogo.circuito(indice).archivo();
-        try {
-            if (!archivo.equals(archivoCargado)) {
-                circuitoCargado = proveedor.cargar(archivo);
-                archivoCargado = archivo;
-            }
-            return true;
-        } catch (Exception e) {
-            RegistroRed.log(ORIGEN, "No se pudo cargar el circuito " + archivo + ": " + e);
-            error(quienPide.cliente, Protocolo.CIRCUITO_NO_CARGO, "No se pudo cargar el circuito " + archivo);
-            return false;
-        }
+    private void difundirCuenta() {
+        boolean clasificacion = organizador.enClasificacion();
+        difundir(Protocolo.armarCuenta(organizador.archivoCircuitoEnCurso(), organizador.vueltasEnCurso(), Config.SEGUNDOS_CUENTA_REGRESIVA,
+            clasificacion, clasificacion ? List.of() : organizador.grillaDeLargada()));
     }
 
     private void revancha(Jugador jugador) {
-        if (jugador.id != idHost || fase != Fase.RESULTADOS || (torneo != null && torneo.hayMasCarreras())) {
+        if (jugador.id != idHost || fase() != Fase.RESULTADOS || organizador.hayMasCarreras()) {
             error(jugador.cliente, Protocolo.NO_PERMITIDO, "Solo el anfitrión puede pedir revancha, y solo en los resultados finales");
             return;
         }
-        carrera = null;
-        torneo = null;
-        enClasificacion = false;
-        ordenClasificacion = List.of();
-        fase = Fase.LOBBY;
-        for (Jugador j : jugadores.values()) {
-            j.listo = j.esBot();
-        }
+        organizador.volverAlLobby();
         difundirLobby();
     }
 
     private void quitar(Jugador jugador) {
-        if (jugadores.remove(jugador.id) == null) {
+        if (!jugadores.containsKey(jugador.id)) {
             return;
         }
+        quitarJugador(jugador.id);
         remotas.set(jugador.id, null);
         jugador.cliente.jugador = null;
         jugador.cliente.conexion.cerrar();
-        if (carrera != null) {
-            carrera.marcarDesconectado(jugador.id);
-        }
+        organizador.marcarDesconectado(jugador.id);
         if (jugador.id == idHost) {
             cerrar("El anfitrión abandonó la partida");
-        } else if (fase == Fase.LOBBY) {
+        } else if (fase() == Fase.LOBBY) {
             difundirLobby();
         } else {
             difundir(Protocolo.armar(Protocolo.SALIO, jugador.id));
@@ -971,7 +810,8 @@ public class ServidorPartida {
         for (Jugador j : enOrdenDeGrilla()) {
             lista.add(new JugadorLobby(j.id, j.nombre, j.piloto, j.listo, j.esBot() ? j.nivelBot.ordinal() : -1));
         }
-        return new EstadoLobby(idHost, circuitoElegido, vueltasElegidas, modoGrilla, modoTorneo, List.copyOf(calendario), capacidad, lista);
+        return new EstadoLobby(idHost, organizador.circuitoElegido(), organizador.vueltasElegidas(), organizador.modoGrilla(),
+            organizador.modoTorneo(), List.copyOf(organizador.calendario()), organizador.capacidad(), lista);
     }
 
     private void difundirLobby() {
@@ -1005,35 +845,9 @@ public class ServidorPartida {
         }
     }
 
-    private int primerIdLibre() {
-        int id = 0;
-        while (jugadores.containsKey(id)) {
-            id++;
-        }
-        return id;
-    }
-
     private Jugador duenioDelPiloto(int piloto) {
-        for (Jugador j : jugadores.values()) {
-            if (j.piloto == piloto) {
-                return j;
-            }
-        }
-        return null;
-    }
-
-    private int primerPilotoLibre() {
-        for (int piloto = 0; piloto < Catalogo.PILOTOS.size(); piloto += 2) {
-            if (duenioDelPiloto(piloto) == null && duenioDelPiloto(piloto + 1) == null) {
-                return piloto;
-            }
-        }
-        for (int piloto = 0; piloto < Catalogo.PILOTOS.size(); piloto++) {
-            if (duenioDelPiloto(piloto) == null) {
-                return piloto;
-            }
-        }
-        return 0;
+        Competidor duenio = organizador.duenioDelPiloto(piloto);
+        return duenio == null ? null : jugadores.get(duenio.id);
     }
 
     private boolean nombreEnUso(String nombre) {
