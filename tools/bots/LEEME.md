@@ -7,7 +7,7 @@ Programas fuera del juego. Corren desde la raíz del proyecto, en PowerShell:
 $gdx = (Get-ChildItem -Recurse "$env:USERPROFILE\.gradle\caches\modules-2" -Filter "gdx-1.14.2.jar" | Select-Object -First 1).FullName
 $cp = "core\build\classes\java\main;$gdx"
 New-Item -ItemType Directory -Force build\verificacion | Out-Null
-javac -encoding UTF-8 -cp $cp -d build\verificacion tools\bots\PruebaBots.java tools\bots\PruebaSalaBots.java tools\bots\PruebaClasificacion.java tools\bots\PruebaTorneo.java tools\bots\PruebaCapacidad.java tools\bots\PruebaLocal22.java
+javac -encoding UTF-8 -cp $cp -d build\verificacion tools\bots\PruebaBots.java tools\bots\PruebaSalaBots.java tools\bots\PruebaClasificacion.java tools\bots\PruebaTorneo.java tools\bots\PruebaCapacidad.java tools\bots\PruebaLocal22.java tools\bots\PruebaPartidaLocal.java
 ```
 
 | Programa | Qué comprueba | Cómo se corre |
@@ -22,5 +22,7 @@ javac -encoding UTF-8 -cp $cp -d build\verificacion tools\bots\PruebaBots.java t
 `PruebaClasificacion` comprueba que 8 autos en una clasificación no se molesten y recorre con el servidor real sala, clasificación, grilla, carrera y revancha. Tarda más de 3 minutos, en tiempo real: `java '-Dfile.encoding=UTF-8' -cp "$cp;build\verificacion" PruebaClasificacion assets\circuitos`
 
 `PruebaTorneo` comprueba los puntos y los desempates y recorre con el servidor real el calendario, un torneo de 3 carreras en el que alguien se va y otro con clasificación. Tarda unos 8 minutos, en tiempo real: `java '-Dfile.encoding=UTF-8' -cp "$cp;build\verificacion" PruebaTorneo assets\circuitos`
+
+`PruebaPartidaLocal` recorre sin ventana ni red lo que hace el modo local con el `OrganizadorPartida`: una carrera, clasificación con grilla y carrera, un torneo de 2 carreras con grilla al azar, revancha, y que una persona que reemplaza a un bot largue antes que los bots. Tarda un segundo: `java '-Dfile.encoding=UTF-8' -cp "$cp;build\verificacion" PruebaPartidaLocal assets\circuitos`
 
 La dificultad se ajusta en `juego/NivelBot`.

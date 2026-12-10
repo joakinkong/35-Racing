@@ -1,6 +1,7 @@
 package ar.edu.et35.racing.pantallas;
 
 import ar.edu.et35.racing.Main;
+import ar.edu.et35.racing.juego.OrganizadorPartida;
 import ar.edu.et35.racing.juego.ResultadoJugador;
 import ar.edu.et35.racing.red.EstadoLobby.JugadorLobby;
 import ar.edu.et35.racing.red.Protocolo;
@@ -77,6 +78,10 @@ public class PantallaGrilla extends PantallaBase {
     private Color colorDe(int id) {
         SesionRed sesion = juego.sesion();
         JugadorLobby jugador = sesion != null ? sesion.cliente().lobby().jugador(id) : null;
+        OrganizadorPartida local = juego.partidaLocal();
+        if (jugador == null && local != null && local.competidor(id) != null) {
+            return Paleta.colorDePiloto(local.competidor(id).piloto);
+        }
         return jugador != null ? Paleta.colorDePiloto(jugador.piloto()) : Paleta.SUPERFICIE_MAXIMA;
     }
 
@@ -89,6 +94,12 @@ public class PantallaGrilla extends PantallaBase {
         restante -= delta;
         actualizarAviso();
         SesionRed sesion = juego.sesion();
+        OrganizadorPartida local = juego.partidaLocal();
+        if (sesion == null && local != null && !salio && restante <= 0f) {
+            local.arrancarDesdeGrilla();
+            irA(new PantallaCarrera(juego, local));
+            return;
+        }
         if (sesion == null || salio) {
             return;
         }
@@ -118,6 +129,12 @@ public class PantallaGrilla extends PantallaBase {
 
     @Override
     protected void volver() {
+        OrganizadorPartida local = juego.partidaLocal();
+        if (local != null && juego.sesion() == null) {
+            local.volverAlLobby();
+            irA(new PruebaLocal(juego, local));
+            return;
+        }
         irA(new MenuPrincipal(juego));
     }
 }

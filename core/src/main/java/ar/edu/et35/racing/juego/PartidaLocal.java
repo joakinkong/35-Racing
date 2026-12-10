@@ -1,5 +1,6 @@
 package ar.edu.et35.racing.juego;
 
+import ar.edu.et35.racing.juego.OrganizadorPartida.Competidor;
 import ar.edu.et35.racing.util.Config;
 import java.util.ArrayList;
 import java.util.List;
@@ -37,5 +38,19 @@ public record PartidaLocal(List<Integer> pilotosJugadores, int bots, NivelBot ni
             }
         }
         return libres;
+    }
+
+    /** Arma el organizador con estas personas y bots, en la sala de espera, listo para configurarse o iniciar. */
+    public OrganizadorPartida organizar(ProveedorCircuitos proveedor) {
+        OrganizadorPartida organizador = new OrganizadorPartida(proveedor, Config.MAX_JUGADORES);
+        for (int i = 0; i < jugadores(); i++) {
+            Competidor persona = new Competidor(i, "Jugador " + (i + 1), pilotosJugadores.get(i));
+            persona.listo = true;
+            organizador.agregar(persona);
+        }
+        for (int piloto : pilotosBots()) {
+            organizador.sumarBot(nivel, piloto);
+        }
+        return organizador;
     }
 }

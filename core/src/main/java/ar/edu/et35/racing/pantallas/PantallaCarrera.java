@@ -3,6 +3,8 @@ package ar.edu.et35.racing.pantallas;
 import ar.edu.et35.racing.Main;
 import ar.edu.et35.racing.juego.CargadorCircuito;
 import ar.edu.et35.racing.juego.Catalogo;
+import ar.edu.et35.racing.juego.NivelBot;
+import ar.edu.et35.racing.juego.OrganizadorPartida;
 import ar.edu.et35.racing.juego.Circuito;
 import ar.edu.et35.racing.juego.EntradaAuto;
 import ar.edu.et35.racing.juego.EstadoCarrera;
@@ -63,7 +65,7 @@ public class PantallaCarrera extends PantallaBase {
     private static final Controles FLECHAS = new Controles(Keys.UP, Keys.DOWN, Keys.LEFT, Keys.RIGHT);
 
     private final String nombreCircuito;
-    private final PartidaLocal partidaLocal;
+    private final OrganizadorPartida local;
     private final boolean clasificacion;
     private final String textoTorneo;
     private final Circuito circuito;
@@ -97,11 +99,32 @@ public class PantallaCarrera extends PantallaBase {
     private int estadosVistos;
 
     public PantallaCarrera(Main juego, int jugadoresLocales, String nombreCircuito) {
-        this(juego, nombreCircuito, null, jugadoresLocales, null, null);
+        this(juego, new PartidaLocal(jugadoresLocales == 1 ? List.of(0) : List.of(0, 2), 0, NivelBot.MEDIO), nombreCircuito);
     }
 
     public PantallaCarrera(Main juego, PartidaLocal partida, String nombreCircuito) {
-        this(juego, nombreCircuito, null, partida.jugadores(), null, partida);
+        this(juego, iniciar(juego, partida, nombreCircuito));
+    }
+
+    /** Una carrera local: el organizador ya está iniciado (cuenta regresiva o clasificación) y lleva el torneo, si hay. */
+    public PantallaCarrera(Main juego, OrganizadorPartida organizador) {
+        this(juego, organizador.archivoCircuitoEnCurso(), null, personas(organizador), null, organizador);
+    }
+
+    private static OrganizadorPartida iniciar(Main juego, PartidaLocal partida, String nombreCircuito) {
+        OrganizadorPartida organizador = partida.organizar(juego::cargarCircuitoLocal);
+        organizador.elegirCircuito(Math.max(0, Catalogo.indiceDeCircuito(nombreCircuito)));
+        try {
+            organizador.iniciar();
+        } catch (Exception e) {
+            throw new IllegalStateException("No se pudo cargar el circuito " + nombreCircuito, e);
+        }
+        juego.setPartidaLocal(organizador);
+        return organizador;
+    }
+
+    private static int personas(OrganizadorPartida organizador) {
+        return organizador.cantidadDePersonas();
     }
 
     public static PantallaCarrera desde(Main juego, Protocolo.Cuenta cuenta) {
@@ -109,17 +132,24 @@ public class PantallaCarrera extends PantallaBase {
     }
 
     private PantallaCarrera(Main juego, String nombreCircuito, SesionRed sesion, int jugadoresLocales, Protocolo.Cuenta cuenta,
-                            PartidaLocal partida) {
+                            OrganizadorPartida organizador) {
         super(juego, false);
-        this.partidaLocal = partida;
+        this.local = organizador;
         if (jugadoresLocales < 1 || jugadoresLocales > MAX_JUGADORES_LOCALES) {
             throw new IllegalArgumentException("Jugadores locales: de 1 a " + MAX_JUGADORES_LOCALES);
         }
         this.nombreCircuito = nombreCircuito;
-        this.clasificacion = cuenta != null && cuenta.clasificacion();
+        this.clasificacion = cuenta != null ? cuenta.clasificacion() : organizador != null && organizador.enClasificacion();
         EstadoTorneo torneo = sesion != null ? sesion.cliente().torneo() : null;
-        this.textoTorneo = torneo != null ? "CARRERA " + torneo.carrera() + " DE " + torneo.total() : "";
-        circuito = CargadorCircuito.cargar(Gdx.files.internal(Recursos.rutaCircuito(nombreCircuito)), Config.MAX_JUGADORES);
+        if (torneo != null) {
+            this.textoTorneo = "CARRERA " + torneo.carrera() + " DE " + torneo.total();
+        } else if (organizador != null && organizador.torneo() != null) {
+            this.textoTorneo = "CARRERA " + organizador.torneo().numeroCarrera() + " DE " + organizador.torneo().totalCarreras();
+        } else {
+            this.textoTorneo = "";
+        }
+        circuito = organizador != null ? organizador.circuitoCargado()
+            : CargadorCircuito.cargar(Gdx.files.internal(Recursos.rutaCircuito(nombreCircuito)), Config.MAX_JUGADORES);
         if (sesion != null) {
             ClientePartida cliente = sesion.cliente();
             cliente.descartarEstadosPendientes();
@@ -127,7 +157,7 @@ public class PantallaCarrera extends PantallaBase {
             fuente = red;
         } else {
             red = null;
-            fuente = partida != null ? new SimulacionLocal(circuito, partida) : new SimulacionLocal(circuito, jugadoresLocales);
+            fuente = new SimulacionLocal(organizador);
         }
         idsLocales = fuente.idsLocales();
 
@@ -394,7 +424,12 @@ public class PantallaCarrera extends PantallaBase {
 
     @Override
     protected void volver() {
-        irA(red == null ? new PruebaLocal(juego, nombreCircuito, partidaLocal) : new MenuPrincipal(juego));
+        if (red != null) {
+            irA(new MenuPrincipal(juego));
+            return;
+        }
+        local.volverAlLobby();
+        irA(new PruebaLocal(juego, local));
     }
 
     @Override

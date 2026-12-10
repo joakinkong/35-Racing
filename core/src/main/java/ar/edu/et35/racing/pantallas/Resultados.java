@@ -3,6 +3,8 @@ package ar.edu.et35.racing.pantallas;
 import ar.edu.et35.racing.Main;
 import ar.edu.et35.racing.juego.Catalogo;
 import ar.edu.et35.racing.juego.FilaTorneo;
+import ar.edu.et35.racing.juego.OrganizadorPartida;
+import ar.edu.et35.racing.juego.Torneo;
 import ar.edu.et35.racing.juego.ResultadoJugador;
 import ar.edu.et35.racing.red.EstadoLobby.JugadorLobby;
 import ar.edu.et35.racing.red.EstadoTorneo;
@@ -36,12 +38,14 @@ public class Resultados extends PantallaBase {
     private static final float SEPARACION_TABLAS = 16f;
 
     private final Label mensaje = new Label("", skin, "suave");
+    private final OrganizadorPartida local;
     private boolean salio;
 
     public Resultados(Main juego, List<ResultadoJugador> resultados) {
         super(juego);
         SesionRed sesion = juego.sesion();
-        EstadoTorneo torneo = sesion != null ? sesion.cliente().torneo() : null;
+        this.local = sesion == null ? juego.partidaLocal() : null;
+        EstadoTorneo torneo = sesion != null ? sesion.cliente().torneo() : estadoLocal();
         if (torneo != null) {
             armarTorneo(sesion, torneo, resultados);
             return;
@@ -49,12 +53,12 @@ public class Resultados extends PantallaBase {
 
         contenido.add(titular("CARRERA FINALIZADA", "RESULTADOS")).left().padBottom(14).row();
         contenido.add(conDesplazamiento(tabla(resultados), ALTO_MAXIMO_TABLA)).width(ANCHO_COLUMNA).padBottom(14).row();
-        if (sesion != null && sesion.esAnfitrion()) {
+        if (local != null || (sesion != null && sesion.esAnfitrion())) {
             Table botones = new Table();
-            botones.add(botonPrimario("REVANCHA", () -> sesion.cliente().revancha())).growX().uniformX().height(ALTO_BOTON).padRight(8);
-            botones.add(boton("CERRAR LA PARTIDA", () -> irA(new MenuPrincipal(juego)))).growX().uniformX().height(ALTO_BOTON);
+            botones.add(botonPrimario("REVANCHA", this::revancha)).growX().uniformX().height(ALTO_BOTON).padRight(8);
+            botones.add(boton(textoSalir(), this::salir)).growX().uniformX().height(ALTO_BOTON);
             contenido.add(botones).width(ANCHO_COLUMNA).row();
-            mensaje.setText("La revancha vuelve a la sala de espera con los mismos jugadores");
+            mensaje.setText(textoRevancha());
         } else {
             contenido.add(boton("VOLVER AL MENÚ", () -> irA(new MenuPrincipal(juego)))).width(ANCHO_COLUMNA).height(ALTO_BOTON).row();
             if (sesion != null) {
@@ -78,20 +82,77 @@ public class Resultados extends PantallaBase {
         contenido.add(tablas).padBottom(14).row();
 
         float anchoTotal = ANCHO_COLUMNA_TORNEO + SEPARACION_TABLAS + ANCHO_TABLA_TORNEO;
-        if (sesion.esAnfitrion()) {
+        if (local != null || sesion.esAnfitrion()) {
             Table botones = new Table();
             botones.add(termino
-                ? botonPrimario("REVANCHA", () -> sesion.cliente().revancha())
-                : botonPrimario("SIGUIENTE: " + Catalogo.circuito(torneo.siguiente()).gp().toUpperCase(Locale.ROOT), () -> sesion.cliente().siguienteCarrera()))
+                ? botonPrimario("REVANCHA", this::revancha)
+                : botonPrimario("SIGUIENTE: " + Catalogo.circuito(torneo.siguiente()).gp().toUpperCase(Locale.ROOT), this::siguienteCarrera))
                 .growX().uniformX().height(ALTO_BOTON).padRight(8);
-            botones.add(boton("CERRAR LA PARTIDA", () -> irA(new MenuPrincipal(juego)))).growX().uniformX().height(ALTO_BOTON);
+            botones.add(boton(textoSalir(), this::salir)).growX().uniformX().height(ALTO_BOTON);
             contenido.add(botones).width(anchoTotal).row();
-            mensaje.setText(termino ? "La revancha vuelve a la sala de espera con los mismos jugadores" : "");
+            mensaje.setText(termino ? textoRevancha() : "");
         } else {
             contenido.add(boton("VOLVER AL MENÚ", () -> irA(new MenuPrincipal(juego)))).width(anchoTotal).height(ALTO_BOTON).row();
             mensaje.setText(termino ? "Esperando que el anfitrión elija la revancha..." : "Esperando que el anfitrión largue la carrera siguiente...");
         }
         contenido.add(mensaje).left().padTop(10);
+    }
+
+    private EstadoTorneo estadoLocal() {
+        Torneo torneo = local != null ? local.torneo() : null;
+        return torneo == null ? null
+            : new EstadoTorneo(torneo.numeroCarrera(), torneo.totalCarreras(), torneo.circuitoSiguiente(), torneo.tabla());
+    }
+
+    private String textoSalir() {
+        return local != null ? "VOLVER A LA CONFIGURACIÓN" : "CERRAR LA PARTIDA";
+    }
+
+    private String textoRevancha() {
+        return local != null ? "La revancha corre de nuevo con la misma configuración"
+            : "La revancha vuelve a la sala de espera con los mismos jugadores";
+    }
+
+    /** En red lo pide el anfitrión al servidor; en local se vuelve a largar con la misma configuración. */
+    private void revancha() {
+        if (local == null) {
+            juego.sesion().cliente().revancha();
+            return;
+        }
+        local.volverAlLobby();
+        arrancarLocal(local::iniciar);
+    }
+
+    private void siguienteCarrera() {
+        if (local == null) {
+            juego.sesion().cliente().siguienteCarrera();
+            return;
+        }
+        arrancarLocal(local::siguienteCarrera);
+    }
+
+    private void arrancarLocal(OrganizadorLocal paso) {
+        try {
+            paso.ejecutar();
+        } catch (Exception e) {
+            mensaje.setText("No se pudo cargar el circuito");
+            return;
+        }
+        irA(new PantallaCarrera(juego, local));
+    }
+
+    @FunctionalInterface
+    private interface OrganizadorLocal {
+        void ejecutar() throws Exception;
+    }
+
+    private void salir() {
+        if (local != null) {
+            local.volverAlLobby();
+            irA(new PruebaLocal(juego, local));
+        } else {
+            irA(new MenuPrincipal(juego));
+        }
     }
 
     private Table tablaDeCarrera(List<ResultadoJugador> resultados, EstadoTorneo torneo) {
@@ -165,6 +226,9 @@ public class Resultados extends PantallaBase {
     private Color colorDeFranja(int id) {
         SesionRed sesion = juego.sesion();
         JugadorLobby jugador = sesion != null ? sesion.cliente().lobby().jugador(id) : null;
+        if (jugador == null && local != null && local.competidor(id) != null) {
+            return Paleta.colorDePiloto(local.competidor(id).piloto);
+        }
         return jugador != null ? Paleta.colorDePiloto(jugador.piloto()) : Paleta.SUPERFICIE_MAXIMA;
     }
 
