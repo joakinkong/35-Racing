@@ -54,4 +54,4 @@ Correr `Lwjgl3Launcher`, entrar a **Prueba local** y probar: 1 y 2 personas, sub
 
 ## Commits y pull request
 
-Sin commitear al cerrar esta etapa.
+Tres commits directos a `main`, sin pull request: `Refactor: Extrae las reglas de la partida a OrganizadorPartida` (4f59221), `Feat: Prueba local con las opciones de la sala` (d1e4305) y `Docs: Etapa 21, prueba local completa y reglas compartidas` (9ac0cc3).

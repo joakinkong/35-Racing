@@ -8,6 +8,8 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/
 
 ### Agregado
 
+- Versión web, dentro del repositorio de PIT WALL (`docs/juego/`, no en este): el juego local en JavaScript, con 1 o 2 personas en pantalla dividida (WASD y flechas), bots, clasificación, torneo, los 24 circuitos y el entorno con sprites. No cambia el juego de escritorio ni el protocolo. Ver etapa 22.
+
 - La prueba local tiene las mismas opciones que la sala de "Crear partida": 1 o 2 personas con su piloto, cantidad de autos, qué bots y de qué nivel (tocándolos en la grilla de pilotos), circuito o calendario, vueltas, modo de grilla (a mano con flechas, clasificación o al azar) y carrera o torneo. Con clasificación y torneo pasa por la grilla de largada, los resultados acumulados y "Siguiente carrera", y tiene revancha.
 - `juego/OrganizadorPartida`: las reglas de la partida (quiénes corren, grilla, clasificación, torneo y fases) sin red ni gráficos. Las usan el servidor y el modo local. No cambia el protocolo.
 - `PruebaPartidaLocal` (en `tools/bots`) recorre el flujo local sin ventana.
