@@ -8,6 +8,10 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.0.0/
 
 ### Agregado
 
+- La prueba local tiene las mismas opciones que la sala de "Crear partida": 1 o 2 personas con su piloto, cantidad de autos, qué bots y de qué nivel (tocándolos en la grilla de pilotos), circuito o calendario, vueltas, modo de grilla (a mano con flechas, clasificación o al azar) y carrera o torneo. Con clasificación y torneo pasa por la grilla de largada, los resultados acumulados y "Siguiente carrera", y tiene revancha.
+- `juego/OrganizadorPartida`: las reglas de la partida (quiénes corren, grilla, clasificación, torneo y fases) sin red ni gráficos. Las usan el servidor y el modo local. No cambia el protocolo.
+- `PruebaPartidaLocal` (en `tools/bots`) recorre el flujo local sin ventana.
+
 - Tres modos de grilla, a elegir en la sala: **a mano** (sin clasificación, se larga con el orden que armó el host: sube y baja a cada auto con las flechas o sortea), **clasificación** (como antes) y **al azar** (sin clasificación, la grilla se sortea antes de cada carrera; en un torneo, en todas). La lista de autos del lobby va en el orden de la grilla y muestra el lugar de cada uno. Protocolo versión 9: `ELEGIR_GRILLA`, `MOVER_GRILLA` y `GRILLA_AL_AZAR`.
 - Capacidad de la sala: el host elige al crearla cuántos autos entran (de 2 a 22, personas y bots juntos), con un tope de 8 personas. El `LOBBY` informa la capacidad.
 - Hasta 22 autos en pista, los 22 pilotos de la grilla. Los 24 circuitos tienen 22 lugares de largada (del noveno en adelante, a 28 px). Puntos del torneo con la tabla de la F1 cuando hay más de 8 autos.
